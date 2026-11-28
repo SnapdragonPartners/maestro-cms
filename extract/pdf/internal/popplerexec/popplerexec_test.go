@@ -40,7 +40,7 @@ func spec(bin string) Spec {
 	return Spec{
 		Name:           "fake",
 		Binary:         bin,
-		Stdin:          []byte("%PDF-1.4"),
+		Input:          BytesInput([]byte("%PDF-1.4")),
 		Timeout:        5 * time.Second,
 		MaxOutput:      1 << 20,
 		ErrUnavailable: errUnavail,

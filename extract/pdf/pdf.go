@@ -102,6 +102,20 @@ type Engine interface {
 	Pages(ctx context.Context, data []byte) ([]Page, error)
 }
 
+// FileEngine is an optional interface for engines that can read a PDF from a
+// file path themselves, so the caller never buffers it. Poppler given a path
+// reads only the parts of the file it needs, where given stdin it must buffer
+// the whole input first. When the configured engine implements it,
+// Extractor.ExtractFile uses it.
+//
+// PagesFile resolves path itself (extract.OpenRegularFile). A missing or
+// unreadable file returns the OS error wrapped, and anything but a regular file
+// returns extract.ErrNotRegularFile; neither matches extract.ErrMalformedSource.
+// Otherwise its results match Pages on the file's bytes.
+type FileEngine interface {
+	PagesFile(ctx context.Context, path string) ([]Page, error)
+}
+
 // ModeReporter is an optional interface for engines that can run in more than
 // one text mode. When the configured engine implements it, the Extractor records
 // Mode() under MetaMode on every artifact, so stored text says which mode
@@ -159,7 +173,51 @@ func (e Extractor) Extract(ctx context.Context, r io.Reader, parentID string) ([
 	if err != nil {
 		return nil, err //nolint:wrapcheck // engine returns package-appropriate errors (malformed/ctx)
 	}
+	return e.artifacts(pages, parentID)
+}
 
+// ExtractFile is Extract for a PDF at path. It implements extract.FileExtractor,
+// so Registry.ExtractFile dispatches here.
+//
+// When the engine implements FileEngine, the engine reads the file itself and
+// this process never holds the PDF. Otherwise the file is opened with
+// extract.OpenRegularFile, read into memory, and passed to Pages, as Extract
+// would. Artifacts and errors are the same as Extract's, plus file errors: a
+// missing or unreadable file returns the OS error wrapped, and anything but a
+// regular file returns extract.ErrNotRegularFile; neither matches
+// extract.ErrMalformedSource. No size limit applies here; Registry.ExtractFile
+// checks it.
+func (e Extractor) ExtractFile(ctx context.Context, path, parentID string) ([]content.Artifact, error) {
+	if e.engine == nil {
+		return nil, ErrNoEngine
+	}
+	var pages []Page
+	if fe, ok := e.engine.(FileEngine); ok {
+		var err error
+		if pages, err = fe.PagesFile(ctx, path); err != nil {
+			return nil, err //nolint:wrapcheck // engine returns package-appropriate errors
+		}
+		return e.artifacts(pages, parentID)
+	}
+	f, _, _, err := extract.OpenRegularFile(path)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // extract's file errors, already labeled
+	}
+	data, err := extract.ReadAll(ctx, f)
+	_ = f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if pages, err = e.engine.Pages(ctx, data); err != nil {
+		return nil, err //nolint:wrapcheck // engine returns package-appropriate errors (malformed/ctx)
+	}
+	return e.artifacts(pages, parentID)
+}
+
+// artifacts turns an engine's pages into artifacts: whitespace normalized,
+// empty pages dropped, page/engine/mode metadata set. No artifacts at all is
+// extract.ErrNoContent.
+func (e Extractor) artifacts(pages []Page, parentID string) ([]content.Artifact, error) {
 	name := e.engine.Name()
 	mode := ""
 	if mr, ok := e.engine.(ModeReporter); ok {

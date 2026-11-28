@@ -14,7 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -28,17 +30,91 @@ import (
 // cannot grow the heap via stderr; output past it is dropped.
 const StderrCapBytes = 64 << 10
 
+// inputKind says how the child gets the PDF. The zero value is invalid, so a
+// Spec built without an Input is caught instead of running on empty stdin.
+type inputKind int
+
+const (
+	inputNone inputKind = iota
+	inputBytes
+	inputPath
+)
+
+// Input is the PDF a child reads: bytes on stdin, or a file the child opens by
+// path. The kind is explicit, so nil or empty bytes are still byte input (and
+// Poppler rejects them as malformed, as before path input existed). Build one
+// with BytesInput, PathInput or FileInput.
+type Input struct {
+	kind inputKind
+	data []byte
+	path string
+	size int64
+}
+
+// BytesInput pipes data to the child's stdin. data may be nil or empty.
+func BytesInput(data []byte) Input {
+	return Input{kind: inputBytes, data: data, size: int64(len(data))}
+}
+
+// PathInput passes abs, which must be absolute, to the child as its input
+// argument; size is the file's size, used for the timeout. Callers normally use
+// FileInput, which checks the file first.
+func PathInput(abs string, size int64) Input {
+	return Input{kind: inputPath, path: abs, size: size}
+}
+
+// FileInput checks path with extract.OpenRegularFile (never blocking; file
+// errors are not malformed) and returns a path input for it.
+func FileInput(path string) (Input, error) {
+	f, abs, fi, err := extract.OpenRegularFile(path)
+	if err != nil {
+		return Input{}, err //nolint:wrapcheck // extract's file errors, already labeled
+	}
+	_ = f.Close()
+	return PathInput(abs, fi.Size()), nil
+}
+
+// Arg returns the argument that names the input: the path, or "-" for stdin.
+func (in Input) Arg() string {
+	if in.kind == inputPath {
+		return in.path
+	}
+	return "-"
+}
+
+// Size is the input's size in bytes: len(data), or the file's size when it was
+// checked.
+func (in Input) Size() int64 { return in.size }
+
+// ScaledTimeout returns base + perMiB for every started MiB of size, saturating
+// at the largest time.Duration rather than overflowing (a wrapped, negative
+// timeout would expire at once). A non-positive perMiB adds nothing.
+func ScaledTimeout(base, perMiB time.Duration, size int64) time.Duration {
+	if perMiB <= 0 || size <= 0 {
+		return base
+	}
+	mib := (size-1)>>20 + 1 // ceil(size / MiB) without overflow
+	if mib > int64(math.MaxInt64)/int64(perMiB) {
+		return time.Duration(math.MaxInt64)
+	}
+	extra := time.Duration(mib) * perMiB
+	if base > time.Duration(math.MaxInt64)-extra {
+		return time.Duration(math.MaxInt64)
+	}
+	return base + extra
+}
+
 // Spec describes one invocation.
 type Spec struct {
 	// Name labels the tool in error messages (e.g. "pdftotext").
 	Name string
 	// Binary is the executable name or path, looked up on PATH.
 	Binary string
-	// Args are the tool's arguments. Callers pass fixed flags only; the PDF goes
-	// to stdin.
+	// Args are the tool's arguments: fixed flags, plus Input.Arg() where the
+	// tool takes its input.
 	Args []string
-	// Stdin is the PDF bytes piped to the child.
-	Stdin []byte
+	// Input is the PDF the child reads, on stdin or by path.
+	Input Input
 	// Timeout bounds the child; it is killed when it fires.
 	Timeout time.Duration
 	// MaxOutput caps the bytes the child may write to stdout. Crossing it kills
@@ -64,8 +140,27 @@ var errAborted = errors.New("popplerexec: consumer aborted")
 // matches extract.ErrMalformedSource) or a non-zero exit (malformed source),
 // which are mutually exclusive.
 // A missing binary returns ErrUnavailable before anything runs.
+//
+// For a path input, a run that failed as malformed checks the file again: if it
+// has since gone missing, become unreadable or stopped being a regular file,
+// that file error is returned instead, since Poppler reports a file it can't
+// open the same way as a broken PDF.
 func Run(ctx context.Context, s Spec, sink io.Writer) error {
-	return run(ctx, ctx, s, sink, nil)
+	return recheck(s.Input, run(ctx, ctx, s, sink, nil))
+}
+
+// recheck replaces a malformed-source error on a path input with the file's
+// own error when the file can no longer be opened.
+func recheck(in Input, err error) error {
+	if in.kind != inputPath || !errors.Is(err, extract.ErrMalformedSource) {
+		return err
+	}
+	f, _, _, ferr := extract.OpenRegularFile(in.path)
+	if ferr != nil {
+		return ferr //nolint:wrapcheck // extract's file errors, already labeled
+	}
+	_ = f.Close()
+	return err
 }
 
 // Stream runs the child and hands its stdout to consume as it arrives, so the
@@ -74,7 +169,12 @@ func Run(ctx context.Context, s Spec, sink io.Writer) error {
 // killed (so it cannot block on a full pipe) and Stream returns that error,
 // unless the output cap, caller cancellation or the timeout came first; those
 // keep Run's priority. Stream waits for both the child and consume to finish.
+// A path input is checked again after a malformed failure, as in Run.
 func Stream(ctx context.Context, s Spec, consume func(io.Reader) error) error {
+	return recheck(s.Input, stream(ctx, s, consume))
+}
+
+func stream(ctx context.Context, s Spec, consume func(io.Reader) error) error {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -116,6 +216,9 @@ func Stream(ctx context.Context, s Spec, consume func(io.Reader) error) error {
 // classifying caller cancellation by callerCtx. aborted, when non-nil, reports
 // that a Stream consumer killed the child.
 func run(callerCtx, runCtx context.Context, s Spec, sink io.Writer, aborted *atomic.Bool) error {
+	if err := s.checkInput(); err != nil {
+		return err
+	}
 	if _, err := exec.LookPath(s.Binary); err != nil {
 		return &labeled{msg: fmt.Sprintf("%s: binary %q not found on PATH", s.Name, s.Binary), sentinel: s.ErrUnavailable}
 	}
@@ -123,10 +226,13 @@ func run(callerCtx, runCtx context.Context, s Spec, sink io.Writer, aborted *ato
 	cctx, cancel := context.WithTimeout(runCtx, s.Timeout)
 	defer cancel()
 
-	// Binary is operator-configured, Args are fixed flags chosen by the engine,
-	// and the PDF is piped via stdin, so there is no injection vector.
-	cmd := exec.CommandContext(cctx, s.Binary, s.Args...) //nolint:gosec // see comment: fixed args, operator-configured binary, stdin input
-	cmd.Stdin = bytes.NewReader(s.Stdin)
+	// Binary is operator-configured, Args are fixed flags chosen by the engine
+	// plus the input: "-" (stdin) or an absolute path, which starts with "/" and
+	// so can't be read as a flag. There is no shell, so no injection vector.
+	cmd := exec.CommandContext(cctx, s.Binary, s.Args...) //nolint:gosec // see comment: fixed args, operator-configured binary, absolute input path
+	if s.Input.kind == inputBytes {
+		cmd.Stdin = bytes.NewReader(s.Input.data)
+	} // a path input leaves stdin as /dev/null
 	stdout := &capWriter{sink: sink, limit: s.MaxOutput, cancel: cancel, errTooLarge: s.ErrTooLarge}
 	stderr := &truncWriter{limit: StderrCapBytes}
 	cmd.Stdout = stdout
@@ -180,6 +286,22 @@ func run(callerCtx, runCtx context.Context, s Spec, sink io.Writer, aborted *ato
 	return &extract.MalformedSourceError{
 		MediaType: pdf.MediaType,
 		Err:       fmt.Errorf("%s exited %d: %s", s.Name, exitErr.ExitCode(), diag),
+	}
+}
+
+// checkInput refuses a Spec built without an Input or with a relative path.
+// These are programming errors inside the module, not bad input.
+func (s Spec) checkInput() error {
+	switch s.Input.kind {
+	case inputBytes:
+		return nil
+	case inputPath:
+		if !filepath.IsAbs(s.Input.path) {
+			return fmt.Errorf("%s: input path %q is not absolute", s.Name, s.Input.path)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%s: no input set", s.Name)
 	}
 }
 

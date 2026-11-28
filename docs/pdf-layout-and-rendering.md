@@ -11,6 +11,11 @@ implementation refined the plan, ADR 0011 is authoritative (notably: `Conf` is
 100 for text-layer words, the layout cap is 128 MiB, the `Rows` thresholds are
 options, and the renderer probes pages 1..N, §7.1).
 
+File-path input (read the PDF by path instead of stdin, so memory doesn't
+scale with file size) came later, in v0.10.0: see
+[`pdf-file-input.md`](pdf-file-input.md) and
+[ADR 0012](adr/0012-pdf-file-path-input.md).
+
 ## 1. Why
 
 maestro-agents' first agent, standalone capital-statement intake, reads PE/VC

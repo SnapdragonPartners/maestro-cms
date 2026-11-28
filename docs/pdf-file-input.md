@@ -1,12 +1,14 @@
 # Design: file-path input to Poppler
 
-Status: **Proposed.** This is the plan for
+Status: **Accepted.** This is the plan for
 [#35](https://github.com/SnapdragonPartners/maestro-cms/issues/35). It records
-the review with Morris (decisions on the issue, tracked in Morris as #593 PR 1).
-Its decisions will be recorded in ADR 0012, which extends (does not supersede)
+the review with Morris (decisions on the issue, tracked in Morris as #593 PR 1)
+and two rounds of counterpoint review. Its decisions are recorded in
+[ADR 0012](adr/0012-pdf-file-path-input.md), which extends (does not supersede)
 [ADR 0010](adr/0010-pluggable-pdf-engines.md) and
-[ADR 0011](adr/0011-pdf-word-positions-and-layout-assembly.md). Target release:
-v0.10.0, one PR.
+[ADR 0011](adr/0011-pdf-word-positions-and-layout-assembly.md). Release:
+v0.10.0, one PR. Where implementation refined the plan, ADR 0012 is
+authoritative.
 
 ## 1. Why
 
