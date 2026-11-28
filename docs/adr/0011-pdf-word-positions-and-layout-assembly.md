@@ -1,6 +1,6 @@
 # ADR 0011: PDF word positions come from pdftotext -tsv plus pdfinfo; page text is assembled by a pure function
 
-- Status: Accepted (extends [ADR 0010](0010-pluggable-pdf-engines.md); does not supersede it)
+- Status: Accepted (extends [ADR 0010](0010-pluggable-pdf-engines.md); does not supersede it; extended by [ADR 0012](0012-pdf-file-path-input.md))
 - Date: 2026-11-08
 
 ## Context

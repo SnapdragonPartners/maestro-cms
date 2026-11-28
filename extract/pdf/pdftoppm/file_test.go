@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/png"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/SnapdragonPartners/maestro-cms/extract"
 	"github.com/SnapdragonPartners/maestro-cms/extract/pdf/internal/testpdf"
@@ -61,5 +65,40 @@ func TestRenderFileErrors(t *testing.T) {
 	_, err = r.RenderFile(context.Background(), t.TempDir(), pdftoppm.RenderOptions{Page: 1})
 	if !errors.Is(err, extract.ErrNotRegularFile) || errors.Is(err, extract.ErrMalformedSource) {
 		t.Errorf("directory: %v", err)
+	}
+}
+
+// WithTimeoutPerMiB scales both subprocesses' timeouts, for path and byte
+// input alike. The fake pdfinfo and pdftoppm each sleep past the base timeout.
+func TestRenderTimeoutPerMiB(t *testing.T) {
+	needPNG := func(t *testing.T) []byte {
+		t.Helper()
+		var b bytes.Buffer
+		if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 612, 792))); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	pngPath := filepath.Join(t.TempDir(), "page.png")
+	if err := os.WriteFile(pngPath, needPNG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := testpdf.FakeBin(t, "pdfinfo", "sleep 1; printf 'Pages: 1\\nPage    1 rot:   0\\nPage    1 CropBox: 0 0 612 792\\n'")
+	ppm := testpdf.FakeBin(t, "pdftoppm", "sleep 1; cat '"+pngPath+"'")
+	p := testpdf.WriteFile(t, []byte("%PDF"))
+	o := pdftoppm.RenderOptions{Page: 1, DPI: 72}
+
+	base := pdftoppm.New(pdftoppm.WithBinary(ppm), pdftoppm.WithPdfinfoBinary(info), pdftoppm.WithTimeout(200*time.Millisecond))
+	if _, err := base.RenderFile(context.Background(), p, o); !errors.Is(err, extract.ErrMalformedSource) {
+		t.Fatalf("base timeout should fire: %v", err)
+	}
+	scaled := pdftoppm.New(pdftoppm.WithBinary(ppm), pdftoppm.WithPdfinfoBinary(info), pdftoppm.WithTimeout(200*time.Millisecond),
+		pdftoppm.WithTimeoutPerMiB(5*time.Second))
+	img, err := scaled.RenderFile(context.Background(), p, o)
+	if err != nil || img.Width != 612 || img.Height != 792 {
+		t.Fatalf("scaled, file: %v", err)
+	}
+	if _, err := scaled.Render(context.Background(), []byte("%PDF"), o); err != nil {
+		t.Errorf("scaled, bytes: %v", err)
 	}
 }

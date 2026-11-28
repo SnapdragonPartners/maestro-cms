@@ -3,9 +3,8 @@
 //
 // Like the pdftotext engine, it runs the tool as a child process (PDF on stdin
 // or by path, image on stdout) under a timeout, an output cap and kill on
-// cancellation, so
-// a crafted PDF that hangs or crashes the renderer dies in a process the
-// renderer kills. It adds no Go dependency.
+// cancellation, so a crafted PDF that hangs or crashes the renderer dies in a
+// process the renderer kills. It adds no Go dependency.
 //
 // Every Render call first reads the page's size and rotation with Poppler's
 // pdfinfo (through the same helper pdftotext's Layout uses), so an image's
@@ -353,7 +352,7 @@ func pixelSize(w, h, dpi float64, maxPixels int) (int, int) {
 
 // renderArgs: page n only, crop box, exact pixel size (given as displayed;
 // -scale-dimension-before-rotation makes Poppler apply it to the rotated page,
-// which it otherwise doesn't), PDF on stdin, image on stdout.
+// which it otherwise doesn't), PDF from in (stdin or a path), image on stdout.
 // -scale-dimension-before-rotation and -jpegopt are present in Poppler 22.02
 // (Ubuntu 22.04) and later; tested with 26.01 and 26.04.
 func renderArgs(o RenderOptions, w, h int, in popplerexec.Input) []string {

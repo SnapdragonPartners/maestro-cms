@@ -1,10 +1,9 @@
 // Package pdftotext is a PDF engine that shells out to Poppler's pdftotext.
 //
 // It runs pdftotext as a child process (PDF on stdin or by path, text on
-// stdout), which is
-// the recommended engine for production and untrusted input: a crafted PDF that
-// hangs or crashes dies in a process the engine kills on timeout/cancellation —
-// no leaked goroutine, no in-process crash. It adds no Go dependency.
+// stdout), which is the recommended engine for production and untrusted input:
+// a crafted PDF that hangs or crashes dies in a process the engine kills on
+// timeout/cancellation — no leaked goroutine, no in-process crash. It adds no Go dependency.
 //
 // Licensing/operational note: Poppler is GPL. Invoking the installed pdftotext
 // binary as a subprocess is a process boundary (we do not link or vendor it), so

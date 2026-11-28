@@ -43,8 +43,8 @@ func (e *Engine) maxLayoutOut() int64 {
 	return e.maxLayout
 }
 
-// tsvArgs: words with boxes relative to the crop box, PDF on stdin, TSV on
-// stdout. The mode set by WithLayout doesn't apply; TSV has one form.
+// tsvArgs: words with boxes relative to the crop box, PDF from in (stdin or
+// a path), TSV on stdout. The mode set by WithLayout doesn't apply; TSV has one form.
 func tsvArgs(in popplerexec.Input) []string {
 	return []string{"-tsv", "-cropbox", "-enc", "UTF-8", "-q", in.Arg(), "-"}
 }
