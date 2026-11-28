@@ -80,25 +80,38 @@ Out of scope:
 ## 3. `internal/popplerexec`
 
 ```go
-type Spec struct {
-    // ...
-    // Stdin is the PDF bytes piped to the child. Exactly one of Stdin and
-    // InputPath is set.
-    Stdin []byte
-    // InputPath is an absolute path to the PDF, passed as a positional
-    // argument. The child reads the file itself.
-    InputPath string
+// Input is the PDF a child reads: bytes on stdin, or a file by path.
+// The kind is explicit, so empty or nil bytes are still byte input.
+type Input struct {
+    kind  inputKind // bytes or path; the zero value is invalid
+    data  []byte
+    path  string    // absolute
+    size  int64     // len(data), or the file size from the check (§4)
 }
 
-// Input returns the argument that names the input: InputPath, or "-" for stdin.
-func (s Spec) Input() string
+func BytesInput(data []byte) Input          // data may be nil or empty
+func PathInput(abs string, size int64) Input // abs must be absolute
+
+// Arg returns the argument that names the input: the path, or "-" for stdin.
+func (in Input) Arg() string
+// Size is the input's size in bytes, for the timeout (§7.3).
+func (in Input) Size() int64
+
+type Spec struct {
+    // ...
+    Input Input // replaces Stdin []byte
+}
 ```
 
-- `run` refuses a Spec with both or neither set, and an `InputPath` that is not
-  absolute. These are programming errors inside the module, returned as plain
-  errors (no sentinel), and tested.
-- With `InputPath`, `cmd.Stdin` stays nil (the child gets `/dev/null`).
-- The engines build their arguments with `s.Input()` where they hard-code the
+- **Empty byte input keeps today's behaviour.** `Pages(ctx, nil)` and
+  `Pages(ctx, []byte{})` still run Poppler on an empty stdin and return
+  `extract.ErrMalformedSource`, as they do now. Tests cover nil and empty.
+- `run` refuses a zero `Input` and a path input whose path is not absolute.
+  These are programming errors inside the module, returned as plain errors (no
+  sentinel), and tested. They can't come from callers' data: the engines only
+  build inputs with the two constructors.
+- With a path input, `cmd.Stdin` stays nil (the child gets `/dev/null`).
+- The engines build their arguments with `s.Input.Arg()` where they hard-code the
   input `-` today. The output `-` is unchanged:
   - `pdftotext ... <input> -` (output `-` is required, or pdftotext writes
     `<input>.txt` beside a path input);
@@ -116,27 +129,48 @@ malformed source. A missing file is an operational condition, not bad input.
 Morris has a real case: its importer's rollback can delete a source while an
 extraction is running, and must not record that as `corrupt_source`.
 
-A shared internal helper, used by every path method before running anything:
+One exported helper in `extract`, used by `Registry.ExtractFile`, the PDF
+extractor's fallback, and every engine path method before running anything.
+It lives in `extract` because all three callers can import it
+(`popplerexec` already imports `extract`; `pdf` can't import `popplerexec`,
+which imports `pdf`):
 
 ```go
-// in extract/pdf/internal/popplerexec (or a sibling internal package)
-// CheckFile resolves path with filepath.Abs, opens it for reading, stats the
-// open file, and closes it. It returns the absolute path and the size.
-func CheckFile(path string) (abs string, size int64, err error)
+// OpenRegularFile opens path for reading without ever blocking, and returns
+// the open file, its absolute path and its info. path is resolved with
+// filepath.Abs; symlinks are followed.
+func OpenRegularFile(path string) (f *os.File, abs string, fi fs.FileInfo, err error)
 ```
 
-- Missing, unreadable, or not a regular file → the error is returned wrapped,
-  keeping the OS error (`errors.Is(err, fs.ErrNotExist)`,
-  `errors.Is(err, fs.ErrPermission)` work). Not a regular file (directory,
-  FIFO, device) → `extract.ErrNotRegularFile` (new sentinel, §6). None of these
-  match `extract.ErrMalformedSource`.
-- Symlinks are followed (the check stats the opened file).
+Steps, so that **no step can block** (opening a FIFO with no writer blocks in
+`open(2)`, and neither a context nor a timeout can interrupt that):
+
+1. `filepath.Abs(path)`.
+2. `os.Stat(abs)`; anything but a regular file → `ErrNotRegularFile` before
+   any open.
+3. `os.OpenFile(abs, os.O_RDONLY|syscall.O_NONBLOCK, 0)`. `O_NONBLOCK` makes an
+   open of a FIFO return at once, if the path was swapped for one after step 2;
+   it has no effect on reads from a regular file.
+4. `f.Stat()` on the open file: it must be a regular file and
+   `os.SameFile` with step 2's info; otherwise close it and return
+   `ErrNotRegularFile`.
+
+Callers that only check (the engines, which hand Poppler the path) close the
+file at once and keep `abs` and the size; the fallbacks read from it.
+
+- Missing or unreadable → the error is returned wrapped, keeping the OS error
+  (`errors.Is(err, fs.ErrNotExist)`, `errors.Is(err, fs.ErrPermission)` work).
+  Not a regular file (directory, FIFO, device, socket) →
+  `extract.ErrNotRegularFile` (new sentinel, §6). None of these match
+  `extract.ErrMalformedSource`.
 - Opening, not just `os.Stat`, so a permission problem is caught here and not
   misreported by Poppler as malformed.
+- `O_NONBLOCK` and `syscall` are Unix-only. The module is already Unix-only in
+  practice (`popplerexec` uses `syscall.WaitStatus`); this is noted in ADR 0012.
 
 **The window between the check and Poppler's open.** The file can disappear
 after the check. So when a path-input run fails with a malformed
-classification, the engine checks the file again; if it is now missing,
+classification, the engine checks the file again with `OpenRegularFile`; if it is now missing,
 unreadable, or no longer regular, that file error is returned instead. A file
 that changed content (not Morris's case: sources are write-once) is not
 detected and may be reported as malformed; the package docs say the file must
@@ -165,9 +199,8 @@ func (e Extractor) ExtractFile(ctx context.Context, path, parentID string) ([]co
 
 - `ErrNoEngine` as today when unconfigured.
 - If the engine implements `FileEngine`, call `PagesFile`. Otherwise open the
-  file, stat the open file (a non-regular file → `extract.ErrNotRegularFile`;
-  OS errors wrapped), read it with `extract.ReadAll`, and call `Pages`. (It
-  can't call `popplerexec.CheckFile`: `popplerexec` imports `pdf`.)
+  file with `extract.OpenRegularFile` (§4), read it with `extract.ReadAll`, and
+  call `Pages`.
 - Artifact building is shared with `Extract` (factored into one function), so
   page numbering, normalization, metadata, and `ErrNoContent` are identical.
 - Called directly, `ExtractFile` applies no size limit, the same as `Extract`
@@ -194,9 +227,8 @@ Order, matching `Extract` where they overlap:
 
 1. `ErrMissingParentID`, media type canonicalization (`ErrInvalidMediaType`),
    lookup (`ErrUnsupportedMediaType`), exactly as `Extract`.
-2. Open the file and stat the open file (follows symlinks). Open/stat errors are
-   returned wrapped with the OS error; a non-regular file →
-   `ErrNotRegularFile`.
+2. `OpenRegularFile` (§4): errors are returned wrapped with the OS error; a
+   non-regular file → `ErrNotRegularFile`. Never blocks.
 3. Size above the effective `MaxBytes` (registry default or per-call option)
    → `SourceTooLargeError`, without reading.
 4. If the extractor implements `FileExtractor`: close the file and call
@@ -248,12 +280,16 @@ before the file check, as it happens before any subprocess today.
 func WithTimeoutPerMiB(d time.Duration) Option
 ```
 
-- Effective timeout = base + d × ceil(size / MiB).
+- Effective timeout = base + d × ceil(size / MiB), computed with
+  **saturation of the whole sum**: if the product overflows, or adding the base
+  to it overflows, the result is the maximum `time.Duration`. (Saturating only
+  the product and then adding the base would wrap negative, and
+  `context.WithTimeout` would expire at once, failing a valid PDF as
+  malformed.)
 - Applies to every subprocess of a call (`pdfinfo` too), each separately, as
   the base timeout does today.
 - Applies to byte input as well, so the two paths behave the same.
-- Overflow: the product saturates at the maximum `time.Duration`; a negative
-  `d` is treated as 0.
+- A negative `d` is treated as 0.
 - Morris asked for this: a single 30 s number is wrong for both 1 MB and
   500 MB files, and the engine's own timeout keeps its classification
   (malformed, "exceeded"), unlike a caller deadline (a context error).
@@ -297,13 +333,21 @@ func WithTimeoutPerMiB(d time.Duration) Option
 
 Unit (no Poppler needed; fake binaries from `internal/testpdf`):
 
-- `popplerexec`: both/neither input set and a relative `InputPath` are refused;
-  with `InputPath` the child receives the path as an argument and no stdin (a
-  fake binary that echoes its argv and stdin length).
-- `CheckFile` and `Registry.ExtractFile`: missing file (`fs.ErrNotExist`),
-  unreadable file (`fs.ErrPermission`, skipped as root), directory and FIFO
-  (`ErrNotRegularFile`), symlink followed, relative path resolved; none match
-  `ErrMalformedSource`.
+- `popplerexec`: a zero `Input` and a relative path are refused; with a path
+  input the child receives the path as an argument and no stdin (a fake binary
+  that echoes its argv and stdin length). `BytesInput(nil)` and
+  `BytesInput([]byte{})` are valid byte inputs.
+- Empty input keeps its classification: `Pages`/`Layout` with nil and empty
+  data against real Poppler still return `ErrMalformedSource`.
+- `OpenRegularFile` and `Registry.ExtractFile`: missing file
+  (`fs.ErrNotExist`), unreadable file (`fs.ErrPermission`, skipped as root),
+  directory (`ErrNotRegularFile`), symlink followed, relative path resolved;
+  none match `ErrMalformedSource`.
+- **FIFO with no writer**: `OpenRegularFile`, `Registry.ExtractFile`,
+  `Extractor.ExtractFile` and each engine path method return
+  `ErrNotRegularFile` promptly. The test runs each call in a goroutine and
+  fails if it hasn't returned within 5 s, so a regression that blocks in
+  `open(2)` fails instead of hanging the suite.
 - File deleted between the check and the child: a fake binary that deletes the
   file and exits 1 → the file error, not malformed.
 - `Registry.ExtractFile`: size above the limit → `SourceTooLargeError` with no
@@ -311,7 +355,9 @@ Unit (no Poppler needed; fake binaries from `internal/testpdf`):
   fallback for a non-`FileExtractor` (text) extractor gives the same artifacts
   as `Extract`; the limit reader still applies on fallback.
 - `Extractor.ExtractFile` with a bytes-only fake engine: falls back to `Pages`.
-- Timeout math: base only, per-MiB, rounding up, saturation, negative `d`; and a
+- Timeout math: base only, per-MiB, rounding up, negative `d`, overflow of
+  the product, and overflow of the addition alone (product just below the
+  maximum, plus the base); the result is never negative. And a
   fake binary that sleeps longer than the base but shorter than the scaled
   timeout succeeds.
 
@@ -320,11 +366,17 @@ Integration (skipped without Poppler, as today):
 - Path and bytes input give identical results: `Pages`, `Layout` (deep-equal),
   and `Render` (identical image bytes) on the existing `testpdf` fixtures,
   rotations included.
-- Heap: a PDF of about 64 MiB built in `t.TempDir()` (testpdf gains a padding
-  option: an unreferenced stream object), extracted with `Registry.ExtractFile`.
-  Go heap growth (`runtime.ReadMemStats`, after GC, before and after) stays
-  under 8 MiB. The same file through `Extract` exceeds 64 MiB, which proves the
-  test can fail.
+- Allocation: a PDF of about 64 MiB is built and written to `t.TempDir()`
+  first (testpdf gains a padding option: an unreferenced stream object), and
+  the builder's buffer is dropped. Then `runtime.ReadMemStats` is read
+  immediately before and after `Registry.ExtractFile`, and the **`TotalAlloc`
+  delta** (cumulative bytes allocated during the call, so transient buffers
+  count even after they're freed) must stay under 16 MiB. A post-GC live-heap
+  delta would not work: the buffered path's copy is already garbage when the
+  call returns. Positive control in the same test: the same file through
+  `Registry.Extract` (an `os.File` reader) must allocate more than 64 MiB, so
+  the measurement is shown to catch the buffered path. The test doesn't run in
+  parallel, so other tests' allocations don't mix in.
 
 Manual, recorded in ADR 0012: the §1.1 table, plus one run of
 `Registry.ExtractFile` on the 342 MiB scan.
@@ -336,8 +388,8 @@ its QA worker.
 
 One PR on `feat/pdf-file-input`:
 
-1. `popplerexec` input and the file check.
-2. `extract.FileExtractor`, `ErrNotRegularFile`, `Registry.ExtractFile`.
+1. `popplerexec.Input` (bytes or path).
+2. `extract.OpenRegularFile`, `extract.FileExtractor`, `ErrNotRegularFile`, `Registry.ExtractFile`.
 3. `pdf.FileEngine`, `pdf.FileLayoutEngine`, `Extractor.ExtractFile`.
 4. `pdftotext` path methods and `pdftoppm.RenderFile`; `WithTimeoutPerMiB`.
 5. Tests, ADR 0012, docs.
@@ -349,6 +401,6 @@ Release v0.10.0 (additive, no breaking changes).
 1. Should `WithTimeoutPerMiB` also exist on `pdf.Extractor` / the Registry, or
    only on the engines? Proposed: engines only (the timeout is an engine
    concern; the Registry knows nothing about subprocesses).
-2. Should `CheckFile` live in `popplerexec` or a new `internal/pdffile`?
-   Proposed: `popplerexec`, since only the Poppler engines use it, and
-   `pdf.Extractor`'s fallback uses `os.Open` directly.
+2. ~~Where the file check lives.~~ Resolved in review: one exported
+   `extract.OpenRegularFile` (§4), since the Registry, the PDF extractor and
+   the engines all need the same non-blocking open.
