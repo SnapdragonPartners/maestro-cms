@@ -167,8 +167,9 @@ file at once and keep `abs` and the size; the fallbacks read from it.
   `extract.ErrMalformedSource`.
 - Opening, not just `os.Stat`, so a permission problem is caught here and not
   misreported by Poppler as malformed.
-- `O_NONBLOCK` and `syscall` are Unix-only. The module is already Unix-only in
-  practice (`popplerexec` uses `syscall.WaitStatus`); this is noted in ADR 0012.
+- `O_NONBLOCK` is a Unix flag, but Windows' `syscall` package defines it too,
+  so the untagged open still builds there (as `syscall.WaitStatus` in
+  `popplerexec` does). ADR 0012 is authoritative on this.
 
 **The window between the check and Poppler's open.** The file can disappear
 after the check. So when a path-input run fails with a malformed

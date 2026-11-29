@@ -44,7 +44,9 @@ Measured on a 342 MiB scanned PDF (Poppler 26.04, macOS, peak RSS):
 - **File errors are never malformed sources.** One exported helper,
   `extract.OpenRegularFile`, resolves the path, rejects anything but a regular
   file (`extract.ErrNotRegularFile`) **before** opening it, opens with
-  `O_NONBLOCK`, and checks the open file is the one it stat'ed. Opening a FIFO
+  `O_NONBLOCK`, and checks the open file is the one it stat'ed (a path
+  replaced in between also returns `ErrNotRegularFile`, saying the file
+  changed). Opening a FIFO
   with no writer would otherwise block in `open(2)`, where no context or
   timeout reaches. Missing or unreadable files return the OS error wrapped.
   Poppler exits 1 for a file it can't open, the same as for a broken PDF, so

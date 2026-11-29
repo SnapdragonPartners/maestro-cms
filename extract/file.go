@@ -15,7 +15,10 @@ import (
 // ErrNotRegularFile is returned when a path names a directory, FIFO, device,
 // socket or anything else that is not a regular file. File inputs must be
 // regular files: a pipe or device has no size to check and can't be read with
-// random access.
+// random access. It is also returned when the path was replaced by a different
+// file between OpenRegularFile's check and its open; the message says
+// "changed while it was opened" in that case. Either way the input can't be
+// trusted to be the regular file that was checked.
 var ErrNotRegularFile = errors.New("extract: not a regular file")
 
 // FileExtractor is an optional interface for extractors that can read a source
@@ -37,7 +40,8 @@ type FileExtractor interface {
 // ErrNotRegularFile before it is opened (opening a FIFO that has no writer
 // would block in open(2), which no context or timeout can interrupt), and the
 // open itself is non-blocking in case the path is swapped for a FIFO after the
-// check. The open file must be the file that was checked.
+// check. The open file must be the file that was checked; if the path was
+// replaced in between, it returns ErrNotRegularFile saying the file changed.
 //
 // A missing or unreadable file returns the OS error wrapped, so errors.Is with
 // fs.ErrNotExist or fs.ErrPermission works. No error it returns matches

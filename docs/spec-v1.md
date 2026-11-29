@@ -351,7 +351,8 @@ re-litigated:
   ...Option)` is `Extract` for a source already on disk or a mounted bucket
   (ADR 0012). The size limit is checked from the file's size without reading
   it; `extract.OpenRegularFile` rejects anything but a regular file
-  (`ErrNotRegularFile`) without ever blocking, and file errors (missing,
+  (`ErrNotRegularFile`, also returned if the path is replaced mid-open)
+  without ever blocking, and file errors (missing,
   unreadable) never match `ErrMalformedSource`. The PDF extractor implements
   the optional `FileExtractor`, so Poppler reads the file by path and the
   process never holds it.
