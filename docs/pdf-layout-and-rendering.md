@@ -44,6 +44,9 @@ but nothing here may rule it out (§9).
 
 ## 2. Current state
 
+As of #25's start. Since v0.10.0 every Poppler tool can also take the PDF by
+file path instead of stdin ([ADR 0012](adr/0012-pdf-file-path-input.md)).
+
 - `pdf.Engine` (`Name`, `Pages`) returns `[]pdf.Page{Number, Text}`. The
   `pdf.Extractor` normalizes each page's whitespace (`extract.NormalizeWhitespace`:
   trims each line's ends, collapses blank lines), drops empty pages, and emits one
@@ -127,7 +130,11 @@ Rendering one page of the 342 MB file with `pdftoppm`:
 
 - PNG compression dominates on scanned pages: JPEG was 4–10x faster and about
   10x smaller.
-- Passing the PDF on stdin cost the same as passing a file path.
+- Passing the PDF on stdin took about the same **time** as passing a file
+  path. It does not cost the same **memory**: Poppler buffers all of stdin
+  before parsing (912 MB vs 15 MB peak for text on this file). That finding led
+  to file-path input in v0.10.0 ([`pdf-file-input.md`](pdf-file-input.md) §1.1,
+  [ADR 0012](adr/0012-pdf-file-path-input.md)).
 - `pdftoppm` streams PDF on stdin to a single page's image on stdout when no
   output root is given.
 
@@ -468,8 +475,10 @@ oversized page at a high DPI can't produce a huge image.
 
 `pdftoppm -f N -l N` with the PDF on stdin and the image on stdout. That fits
 the existing capped-stdout plumbing with no temporary files. Each call re-reads
-the whole PDF; stdin cost the same as a file path (§3.4), so on-demand rendering
-(the review UI) is fine.
+the whole PDF; stdin took about the same time as a file path (§3.4), so
+on-demand rendering (the review UI) is fine. Memory is another matter: from
+stdin, `pdfinfo` and `pdftoppm` each buffer the whole PDF, so large files
+should use `RenderFile` (v0.10.0, [ADR 0012](adr/0012-pdf-file-path-input.md)).
 
 ### 7.4 Range rendering: deferred
 
