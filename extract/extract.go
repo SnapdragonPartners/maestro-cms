@@ -28,6 +28,15 @@
 // the input size (DefaultMaxBytes, overridable). Calling an Extractor directly
 // honors context cancellation but does not bound input size — direct callers
 // own that.
+//
+// File input: Registry.ExtractFile takes a path instead of a reader, for
+// sources already on disk or on a mounted bucket. It checks the size limit from
+// the file's size without reading it, and extractors that implement the
+// optional FileExtractor (the PDF extractor does) read the file themselves, so
+// a large PDF is never held in memory. OpenRegularFile opens a path without
+// ever blocking and rejects anything but a regular file (ErrNotRegularFile);
+// file errors never match ErrMalformedSource. See
+// docs/adr/0012-pdf-file-path-input.md.
 package extract
 
 import (

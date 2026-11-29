@@ -30,11 +30,27 @@
 // in the engine's reading order or by geometric rows (which keeps a table
 // row's label and values on one line), with each word's byte span in the text.
 // See docs/adr/0011-pdf-word-positions-and-layout-assembly.md.
+//
+// File input: Poppler needs random access to a PDF, so given bytes on stdin it
+// buffers the whole file before parsing; given a path it reads only what it
+// needs (on a 342 MiB scan, 912 MB peak against 15 MB). Engines that can read a
+// path implement the optional FileEngine and FileLayoutEngine (pdftotext does),
+// and Extractor.ExtractFile, reached through extract.Registry.ExtractFile, uses
+// them, so the PDF is never held in this process. Use a path for large files.
+// The file must not change during a call: pdfinfo and pdftotext each read it.
+// A file that can't be opened is a file error, never a malformed PDF.
+//
+// On Cloud Run, /tmp is in memory, so a temporary copy still costs the file's
+// size once. Mount the bucket instead (a Cloud Storage volume mount, read-only,
+// with its file cache disabled) and pass a path under the mount; scale the
+// engine's timeout with the file's size (pdftotext.WithTimeoutPerMiB), since
+// reads over the mount can be slower. See docs/adr/0012-pdf-file-path-input.md.
 package pdf
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 
@@ -102,6 +118,20 @@ type Engine interface {
 	Pages(ctx context.Context, data []byte) ([]Page, error)
 }
 
+// FileEngine is an optional interface for engines that can read a PDF from a
+// file path themselves, so the caller never buffers it. Poppler given a path
+// reads only the parts of the file it needs, where given stdin it must buffer
+// the whole input first. When the configured engine implements it,
+// Extractor.ExtractFile uses it.
+//
+// PagesFile resolves path itself (extract.OpenRegularFile). A missing or
+// unreadable file returns the OS error wrapped, and anything but a regular file
+// returns extract.ErrNotRegularFile; neither matches extract.ErrMalformedSource.
+// Otherwise its results match Pages on the file's bytes.
+type FileEngine interface {
+	PagesFile(ctx context.Context, path string) ([]Page, error)
+}
+
 // ModeReporter is an optional interface for engines that can run in more than
 // one text mode. When the configured engine implements it, the Extractor records
 // Mode() under MetaMode on every artifact, so stored text says which mode
@@ -159,7 +189,68 @@ func (e Extractor) Extract(ctx context.Context, r io.Reader, parentID string) ([
 	if err != nil {
 		return nil, err //nolint:wrapcheck // engine returns package-appropriate errors (malformed/ctx)
 	}
+	return e.artifacts(pages, parentID)
+}
 
+// ExtractFile is Extract for a PDF at path. It implements extract.FileExtractor,
+// so Registry.ExtractFile dispatches here.
+//
+// When the engine implements FileEngine, the engine reads the file itself and
+// this process never holds the PDF. Otherwise the file is opened with
+// extract.OpenRegularFile, read into memory, and passed to Pages, as Extract
+// would, reading no more than the file's size when it was opened (a file that
+// grew during the read is an error). Artifacts and errors are the same as
+// Extract's, plus file errors: a
+// missing or unreadable file returns the OS error wrapped, and anything but a
+// regular file returns extract.ErrNotRegularFile; neither matches
+// extract.ErrMalformedSource. No size limit applies here; Registry.ExtractFile
+// checks it.
+func (e Extractor) ExtractFile(ctx context.Context, path, parentID string) ([]content.Artifact, error) {
+	if e.engine == nil {
+		return nil, ErrNoEngine
+	}
+	var pages []Page
+	if fe, ok := e.engine.(FileEngine); ok {
+		var err error
+		if pages, err = fe.PagesFile(ctx, path); err != nil {
+			return nil, err //nolint:wrapcheck // engine returns package-appropriate errors
+		}
+		return e.artifacts(pages, parentID)
+	}
+	data, err := readFile(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if pages, err = e.engine.Pages(ctx, data); err != nil {
+		return nil, err //nolint:wrapcheck // engine returns package-appropriate errors (malformed/ctx)
+	}
+	return e.artifacts(pages, parentID)
+}
+
+// readFile reads the regular file at path for an engine without FileEngine.
+// The read stops at the size the file had when it was opened: a file that grew
+// since is an error, not a larger buffer, so the memory bound the Registry
+// checked against that size holds while the file is read.
+func readFile(ctx context.Context, path string) ([]byte, error) {
+	f, abs, fi, err := extract.OpenRegularFile(path)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // extract's file errors, already labeled
+	}
+	defer func() { _ = f.Close() }()
+	data, err := extract.ReadAll(ctx, io.LimitReader(f, fi.Size()+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > fi.Size() {
+		return nil, fmt.Errorf("pdf: %s grew while it was read (opened at %d bytes)", abs, fi.Size())
+	}
+	return data, nil
+}
+
+// artifacts turns an engine's pages into artifacts: whitespace normalized,
+// empty pages dropped, page/engine/mode metadata set. No artifacts at all is
+// extract.ErrNoContent.
+func (e Extractor) artifacts(pages []Page, parentID string) ([]content.Artifact, error) {
 	name := e.engine.Name()
 	mode := ""
 	if mr, ok := e.engine.(ModeReporter); ok {

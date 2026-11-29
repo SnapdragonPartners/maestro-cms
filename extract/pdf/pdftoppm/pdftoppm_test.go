@@ -15,6 +15,7 @@ import (
 
 	"github.com/SnapdragonPartners/maestro-cms/extract"
 	"github.com/SnapdragonPartners/maestro-cms/extract/pdf"
+	"github.com/SnapdragonPartners/maestro-cms/extract/pdf/internal/popplerexec"
 	"github.com/SnapdragonPartners/maestro-cms/extract/pdf/internal/testpdf"
 )
 
@@ -79,13 +80,16 @@ func TestNormalize(t *testing.T) {
 func nan() float64 { var z float64; return z / z }
 
 func TestRenderArgs(t *testing.T) {
-	got := renderArgs(RenderOptions{Page: 3, Format: JPEG, Quality: 70}, 100, 200)
+	got := renderArgs(RenderOptions{Page: 3, Format: JPEG, Quality: 70}, 100, 200, popplerexec.BytesInput(nil))
 	want := []string{"-f", "3", "-l", "3", "-cropbox", "-scale-to-x", "100", "-scale-to-y", "200",
 		"-scale-dimension-before-rotation", "-jpeg", "-jpegopt", "quality=70", "-"}
 	if !slices.Equal(got, want) {
 		t.Errorf("args = %q", got)
 	}
-	if got := renderArgs(RenderOptions{Page: 1, Format: PNG}, 1, 1); !slices.Contains(got, "-png") || slices.Contains(got, "-jpegopt") {
+	if got := renderArgs(RenderOptions{Page: 1, Format: PNG}, 1, 1, popplerexec.PathInput("/data/a.pdf", 1)); got[len(got)-1] != "/data/a.pdf" {
+		t.Errorf("path input not last: %q", got)
+	}
+	if got := renderArgs(RenderOptions{Page: 1, Format: PNG}, 1, 1, popplerexec.BytesInput(nil)); !slices.Contains(got, "-png") || slices.Contains(got, "-jpegopt") {
 		t.Errorf("png args = %q", got)
 	}
 }

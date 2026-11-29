@@ -27,3 +27,7 @@ described in an ADR without superseding it.
   come from pdftotext -tsv plus pdfinfo; page text is assembled by a pure
   function; pages render via pdftoppm sized from the same pdfinfo geometry
   (extends 0010).
+- [0012](0012-pdf-file-path-input.md) — Poppler can read a PDF by file path
+  (`Registry.ExtractFile`, `PagesFile`, `LayoutFile`, `RenderFile`), so memory
+  doesn't scale with file size; file errors are never malformed (extends 0010,
+  0011).

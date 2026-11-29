@@ -23,6 +23,15 @@ type LayoutEngine interface {
 	Layout(ctx context.Context, data []byte) (*Layout, error)
 }
 
+// FileLayoutEngine is the file-path counterpart of LayoutEngine: the engine
+// reads the PDF at path itself, so the caller never buffers it. File errors are
+// as for FileEngine (the OS error wrapped, or extract.ErrNotRegularFile; never
+// extract.ErrMalformedSource); otherwise its results match Layout on the
+// file's bytes.
+type FileLayoutEngine interface {
+	LayoutFile(ctx context.Context, path string) (*Layout, error)
+}
+
 // Layout is every page of a PDF with its size and words. It has JSON tags
 // because consumers persist it beside their text.
 type Layout struct {

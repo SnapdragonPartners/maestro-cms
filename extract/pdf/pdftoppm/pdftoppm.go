@@ -1,10 +1,10 @@
 // Package pdftoppm renders PDF pages to images by shelling out to Poppler's
 // pdftoppm.
 //
-// Like the pdftotext engine, it runs the tool as a child process (PDF on stdin,
-// image on stdout) under a timeout, an output cap and kill on cancellation, so
-// a crafted PDF that hangs or crashes the renderer dies in a process the
-// renderer kills. It adds no Go dependency.
+// Like the pdftotext engine, it runs the tool as a child process (PDF on stdin
+// or by path, image on stdout) under a timeout, an output cap and kill on
+// cancellation, so a crafted PDF that hangs or crashes the renderer dies in a
+// process the renderer kills. It adds no Go dependency.
 //
 // Every Render call first reads the page's size and rotation with Poppler's
 // pdfinfo (through the same helper pdftotext's Layout uses), so an image's
@@ -17,6 +17,14 @@
 // -scale-dimension-before-rotation and -jpegopt flags, which Poppler 22.02
 // (Ubuntu 22.04) has; it is tested with 26.01 and 26.04. An older pdftoppm that
 // lacks them fails every render as malformed; the error names the flag.
+//
+// RenderFile takes a path instead of bytes. Given stdin, pdfinfo and pdftoppm
+// each buffer the whole PDF (991 MB to render one page of a 342 MiB scan);
+// given a path they read only what they need (135 MB), and this process never
+// holds the PDF. The pdftotext package docs cover file input in detail: the
+// file must not change during a call, file errors are never malformed, and on
+// Cloud Run use a read-only Cloud Storage volume mount rather than /tmp, which
+// is in memory.
 //
 // Licensing: Poppler is GPL. Invoking the installed binaries as subprocesses is
 // a process boundary, so this module stays MIT, but an image that bundles
@@ -170,6 +178,7 @@ type Renderer struct {
 	binary     string
 	infoBinary string
 	timeout    time.Duration
+	perMiB     time.Duration
 	maxOutput  int64
 }
 
@@ -186,6 +195,13 @@ func WithPdfinfoBinary(path string) Option { return func(r *Renderer) { r.infoBi
 // WithTimeout overrides the per-subprocess timeout (default DefaultTimeout).
 // Non-positive means the default.
 func WithTimeout(d time.Duration) Option { return func(r *Renderer) { r.timeout = d } }
+
+// WithTimeoutPerMiB adds d to each subprocess's timeout for every started MiB
+// of input (the file's size, or len(data) for byte input): timeout = base
+// (WithTimeout or DefaultTimeout) + d × ceil(size / MiB), saturating at the
+// largest time.Duration. The default, 0, adds nothing; a negative d is treated
+// as 0.
+func WithTimeoutPerMiB(d time.Duration) Option { return func(r *Renderer) { r.perMiB = d } }
 
 // WithMaxOutputBytes overrides the encoded-image cap (default
 // DefaultMaxOutputBytes). Non-positive means the default. Raise it with
@@ -210,13 +226,13 @@ func orDefault[T int64 | time.Duration | string](v, def T) T {
 	return v
 }
 
-// spec returns the shared subprocess settings for one call on data.
-func (r *Renderer) spec(binary string, data []byte) popplerexec.Spec {
+// spec returns the shared subprocess settings for one call on in.
+func (r *Renderer) spec(binary string, in popplerexec.Input) popplerexec.Spec {
 	return popplerexec.Spec{
 		Name:           "pdftoppm",
 		Binary:         binary,
-		Stdin:          data,
-		Timeout:        orDefault(r.timeout, DefaultTimeout),
+		Input:          in,
+		Timeout:        popplerexec.ScaledTimeout(orDefault(r.timeout, DefaultTimeout), r.perMiB, in.Size()),
 		ErrUnavailable: ErrEngineUnavailable,
 		ErrTooLarge:    ErrOutputTooLarge,
 	}
@@ -241,7 +257,29 @@ func (r *Renderer) Render(ctx context.Context, data []byte, o RenderOptions) (*I
 	if err != nil {
 		return nil, err
 	}
-	info, err := geometry.Probe(ctx, r.spec(orDefault(r.infoBinary, DefaultPdfinfoBinary), data), 1, o.Page)
+	return r.render(ctx, popplerexec.BytesInput(data), o)
+}
+
+// RenderFile is Render for the PDF at path, which pdfinfo and pdftoppm read
+// themselves, so the file is never held in this process. Options are checked
+// first, as in Render. A file that is missing or unreadable returns the OS
+// error wrapped, and one that is not a regular file returns
+// extract.ErrNotRegularFile; neither matches extract.ErrMalformedSource.
+func (r *Renderer) RenderFile(ctx context.Context, path string, o RenderOptions) (*Image, error) {
+	o, err := normalize(o)
+	if err != nil {
+		return nil, err
+	}
+	in, err := popplerexec.FileInput(path)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // extract's file errors, already labeled
+	}
+	return r.render(ctx, in, o)
+}
+
+// render runs pdfinfo and pdftoppm on in with options already normalized.
+func (r *Renderer) render(ctx context.Context, in popplerexec.Input, o RenderOptions) (*Image, error) {
+	info, err := geometry.Probe(ctx, r.spec(orDefault(r.infoBinary, DefaultPdfinfoBinary), in), 1, o.Page)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // classified sentinel/malformed/ctx errors
 	}
@@ -251,8 +289,8 @@ func (r *Renderer) Render(ctx context.Context, data []byte, o RenderOptions) (*I
 	pg := info.Pages[o.Page-1]
 	w, h := pixelSize(pg.Width, pg.Height, o.DPI, o.MaxPixels)
 
-	s := r.spec(orDefault(r.binary, DefaultBinary), data)
-	s.Args = renderArgs(o, w, h)
+	s := r.spec(orDefault(r.binary, DefaultBinary), in)
+	s.Args = renderArgs(o, w, h, in)
 	s.MaxOutput = orDefault(r.maxOutput, DefaultMaxOutputBytes)
 	var out bytes.Buffer
 	if runErr := popplerexec.Run(ctx, s, &out); runErr != nil {
@@ -314,10 +352,10 @@ func pixelSize(w, h, dpi float64, maxPixels int) (int, int) {
 
 // renderArgs: page n only, crop box, exact pixel size (given as displayed;
 // -scale-dimension-before-rotation makes Poppler apply it to the rotated page,
-// which it otherwise doesn't), PDF on stdin, image on stdout.
+// which it otherwise doesn't), PDF from in (stdin or a path), image on stdout.
 // -scale-dimension-before-rotation and -jpegopt are present in Poppler 22.02
 // (Ubuntu 22.04) and later; tested with 26.01 and 26.04.
-func renderArgs(o RenderOptions, w, h int) []string {
+func renderArgs(o RenderOptions, w, h int, in popplerexec.Input) []string {
 	n := strconv.Itoa(o.Page)
 	args := []string{
 		"-f", n, "-l", n, "-cropbox",
@@ -332,8 +370,9 @@ func renderArgs(o RenderOptions, w, h int) []string {
 	// No -q: it also silences pdftoppm's error for an unknown flag (which it
 	// reads as a file name it can't open), so on a Poppler too old for a flag
 	// above the failure would carry no diagnostic. Warnings on stderr are
-	// harmless (captured, truncated, shown only on failure).
-	return append(args, "-")
+	// harmless (captured, truncated, shown only on failure). With no output
+	// root, the image goes to stdout, from stdin or a path alike.
+	return append(args, in.Arg())
 }
 
 // checkHeader decodes the image header and checks it is the requested format

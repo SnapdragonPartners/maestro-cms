@@ -50,12 +50,12 @@ type Info struct {
 	Pages []Page
 }
 
-// Probe runs pdfinfo on spec.Stdin for pages first..last (1-based). spec
-// supplies the binary, PDF, timeout and the caller's sentinel errors; Probe sets
+// Probe runs pdfinfo on spec.Input (stdin or a path) for pages first..last
+// (1-based). spec supplies the binary, PDF, timeout and the caller's sentinel errors; Probe sets
 // the name, arguments and output cap. Unparseable output is a malformed source.
 func Probe(ctx context.Context, spec popplerexec.Spec, first, last int) (Info, error) {
 	spec.Name = "pdfinfo"
-	spec.Args = []string{"-f", strconv.Itoa(first), "-l", strconv.Itoa(last), "-box", "-"}
+	spec.Args = []string{"-f", strconv.Itoa(first), "-l", strconv.Itoa(last), "-box", spec.Input.Arg()}
 	spec.MaxOutput = MaxOutputBytes
 	var out bytes.Buffer
 	if err := popplerexec.Run(ctx, spec, &out); err != nil {
