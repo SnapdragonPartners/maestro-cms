@@ -22,7 +22,7 @@ Measured on a 342 MiB scanned PDF (Poppler 26.04, macOS, peak RSS):
 | | stdin | path |
 |---|---|---|
 | `pdftotext`, text | 912 MB | 15 MB |
-| `pdftotext -tsv`, layout | — | 15 MB |
+| `pdftotext -tsv`, layout | not measured | 15 MB |
 | `pdftoppm`, one page as JPEG | 991 MB | 135 MB |
 | `Registry.Extract` vs `Registry.ExtractFile`, whole process | 912 MB, 818 MiB allocated in Go, 4.3 s | 15 MB, 2 MiB allocated, 0.8 s |
 
@@ -61,8 +61,13 @@ Measured on a 342 MiB scanned PDF (Poppler 26.04, macOS, peak RSS):
 - The file must not change during a call: `pdfinfo` and `pdftotext` (or
   `pdftoppm`) each read it. A content change is not detected and may be
   reported as malformed. Morris's sources are write-once.
-- The size check happens at open. A `FileExtractor` may read a file that grows
-  afterwards past the limit, costing reads, not memory.
+- The size check happens at open. Poppler may read a file that grows
+  afterwards past the limit, costing reads, not memory. The PDF extractor's
+  fallback for engines without path support (`purego`) does buffer the file,
+  so it reads no more than the size it saw when it opened the file and fails
+  if the file grew. Only growth between the Registry's check and that open, a
+  narrow window the "must not change" rule already covers, can pass the
+  limit.
 - `O_NONBLOCK` comes from `syscall`; the module is Unix-first (as
   `popplerexec`'s use of `syscall.WaitStatus` already was), though it still
   builds for Windows.
