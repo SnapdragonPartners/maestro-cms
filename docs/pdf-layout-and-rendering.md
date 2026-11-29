@@ -577,6 +577,16 @@ artifact (a JSON media type), keeping Morris on the Registry. The first is
 simpler; the second adds an artifact type every consumer must handle. Decide
 when Morris plans the cutover.
 
+**Update (v0.11.0, [ADR 0013](adr/0013-page-join-and-page-map.md), #32):** the
+join is now in maestro-cms: `extract.JoinPages`/`JoinArtifacts` return the
+joined text and a versioned `extract.PageMap` (`PageAt`, `PagesIn`), with the
+policy above. Morris gets parity on its current text path, and its own join is
+no longer needed. For the open question: a direct helper, if the layout path is
+ever needed. Layout page texts would feed `JoinPages` unchanged, and no
+artifact type would be added. The document-level layout helper, word boxes per
+chunk and dehyphenation are deferred until a consumer wants citations finer
+than a page.
+
 ## 10. Delivery plan
 
 | Step | Contents | Release |

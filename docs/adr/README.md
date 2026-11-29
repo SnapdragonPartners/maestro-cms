@@ -31,3 +31,7 @@ described in an ADR without superseding it.
   (`Registry.ExtractFile`, `PagesFile`, `LayoutFile`, `RenderFile`), so memory
   doesn't scale with file size; file errors are never malformed (extends 0010,
   0011).
+- [0013](0013-page-join-and-page-map.md) — page texts join in `extract`
+  (`JoinPages`, `JoinArtifacts`) with a fixed `"\n\n"` and a versioned
+  `PageMap` (`PageAt`, `PagesIn`) using Morris's span policy; the layout path
+  for Morris is deferred (builds on 0010).
