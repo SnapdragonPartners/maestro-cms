@@ -137,7 +137,7 @@ func TestJoinArtifacts(t *testing.T) {
 }
 
 func TestPageAtAndPagesIn(t *testing.T) {
-	// "lead\n\np1\n\nmid\n\np2": lead [0,6) no page, page 1 [6,15), page 2 [15,19).
+	// "lead\n\np1\n\nmid\n\np2": lead [0,6) no page, page 1 [6,15), page 2 [15,17).
 	text, m, err := extract.JoinPages([]extract.PagedText{{Text: "lead"}, {Number: 1, Text: "p1"}, {Text: "mid"}, {Number: 2, Text: "p2"}})
 	if err != nil {
 		t.Fatal(err)
@@ -458,8 +458,8 @@ func ExampleJoinArtifacts() {
 	}
 	fmt.Printf("%q\n", text)
 	fmt.Println(pages.Ranges)
-	// A chunk starting at byte 25 ("Wire...") is cited to page 3.
-	fmt.Println(pages.PageAt(25))
+	// A chunk starting at byte 22 ("Wire...") is cited to page 3.
+	fmt.Println(pages.PageAt(22))
 	// Output:
 	// "Capital call notice.\n\nWire instructions."
 	// [{1 0 22} {3 22 40}]

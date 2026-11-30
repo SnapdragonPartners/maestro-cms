@@ -122,7 +122,7 @@ func JoinArtifacts(artifacts []content.Artifact, pageKey string) (string, PageMa
 	}
 	text, m, err := JoinPages(pages)
 	if err != nil {
-		return "", PageMap{}, fmt.Errorf("extract: no text in %d artifact(s): %w", len(artifacts), ErrNoContent)
+		return "", PageMap{}, fmt.Errorf("extract: no text in %d artifact(s): %w", len(artifacts), err)
 	}
 	return text, m, nil
 }

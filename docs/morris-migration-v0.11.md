@@ -8,7 +8,8 @@ the Morris PRs are Morris's.
 
 ## What changed
 
-Nothing breaks. Both releases are additive.
+The Go API is additive in both releases; no existing call changes. One stored
+format does change: the `pages.json` sidecar (see below).
 
 - **v0.10.0, file-path input
   ([#35](https://github.com/SnapdragonPartners/maestro-cms/issues/35),
@@ -65,6 +66,14 @@ func decodePageMap(data []byte) (extract.PageMap, error) {
 	return m, err
 }
 ```
+
+The compatibility goes one way only. New code reads old sidecars, but
+Morris's v0.9 code can't read the new object form: its `json.Unmarshal` into
+`[]pageSpan` fails, and it falls back to page 0 for that revision. During a
+rolling deploy, an old worker embedding a revision that a new worker
+extracted would cite every chunk to page 0. To avoid that, finish the rollout
+before new workers write sidecars (all readers at v0.11.0 first), or reindex
+the affected revisions afterwards.
 
 Then call `m.Validate(len(text))` before using the map, and degrade to page 0
 on any error, as `readPageSpans` does today. `Validate` also catches a sidecar
