@@ -469,7 +469,10 @@ func ExampleJoinArtifacts() {
 func TestJoinArtifactsNoContentMessage(t *testing.T) {
 	blob := content.Artifact{ID: "b", MediaType: "image/png", DerivedFrom: "rev", Blob: &content.StoreHandle{Key: "k"}}
 	_, _, err := extract.JoinArtifacts([]content.Artifact{blob, blob, blob}, metaPage)
-	if want := "extract: no text in 3 artifact(s): extract: no extractable content"; err == nil || err.Error() != want {
-		t.Errorf("err = %v, want %q", err, want)
+	if !errors.Is(err, extract.ErrNoContent) {
+		t.Fatalf("err = %v, want ErrNoContent", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "3 artifact(s)") || strings.Contains(msg, "page(s)") {
+		t.Errorf("err = %q, want the artifact count and no page count", msg)
 	}
 }
