@@ -465,3 +465,11 @@ func ExampleJoinArtifacts() {
 	// [{1 0 22} {3 22 40}]
 	// 3
 }
+
+func TestJoinArtifactsNoContentMessage(t *testing.T) {
+	blob := content.Artifact{ID: "b", MediaType: "image/png", DerivedFrom: "rev", Blob: &content.StoreHandle{Key: "k"}}
+	_, _, err := extract.JoinArtifacts([]content.Artifact{blob, blob, blob}, metaPage)
+	if want := "extract: no text in 3 artifact(s): extract: no extractable content"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}

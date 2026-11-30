@@ -120,11 +120,10 @@ func JoinArtifacts(artifacts []content.Artifact, pageKey string) (string, PageMa
 		}
 		pages = append(pages, PagedText{Number: metaPage(a.Metadata, pageKey), Text: a.Text})
 	}
-	text, m, err := JoinPages(pages)
-	if err != nil {
-		return "", PageMap{}, fmt.Errorf("extract: no text in %d artifact(s): %w", len(artifacts), err)
+	if len(pages) == 0 {
+		return "", PageMap{}, fmt.Errorf("extract: no text in %d artifact(s): %w", len(artifacts), ErrNoContent)
 	}
-	return text, m, nil
+	return JoinPages(pages)
 }
 
 func metaPage(md map[string]string, key string) int {
